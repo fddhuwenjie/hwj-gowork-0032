@@ -201,3 +201,70 @@ func TestEmptyRiskQueryReturnsNonNilSlice(t *testing.T) {
 		t.Fatalf("空风险查询应返回空切片，实际 %#v", result)
 	}
 }
+
+// TestRepublishOldSchemeKeepsCurrentPublished guards against a regression where
+// republishing an already-published (or deprecated) scheme deprecated the
+// current published scheme before the draft-state check failed, leaving no
+// published scheme for subsequent reading windows.
+func TestRepublishOldSchemeKeepsCurrentPublished(t *testing.T) {
+	svc, _ := newTestService()
+
+	// Publish the regular scheme first, then the revised scheme.
+	regular, err := svc.CreateThresholdScheme("常规方案", domain.ThresholdValues{
+		TempMin: 15, TempMax: 30, HumidityMin: 30, HumidityMax: 70, ConsecutiveExceedCount: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PublishThresholdScheme(regular.ID); err != nil {
+		t.Fatal(err)
+	}
+	revised, err := svc.CreateThresholdScheme("修订方案", domain.ThresholdValues{
+		TempMin: 16, TempMax: 28, HumidityMin: 35, HumidityMax: 65, ConsecutiveExceedCount: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PublishThresholdScheme(revised.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Misoperation: republish the regular scheme. It is no longer a draft, so
+	// the request must fail with a status conflict and must not touch the
+	// current revised scheme.
+	if _, err := svc.PublishThresholdScheme(regular.ID); !errors.Is(err, ErrSchemeNotDraft) {
+		t.Fatalf("重复发布旧方案应返回状态冲突，实际 err=%v", err)
+	}
+	got, err := svc.store.GetThresholdScheme(revised.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.SchemePublished {
+		t.Fatalf("修订方案应仍为已发布，实际状态 %s", got.Status)
+	}
+
+	// A new reading window must still be creatable and bound to the revised
+	// scheme with its threshold snapshot.
+	group, err := svc.CreateCollectionGroup("纸本文物", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	showcase, err := svc.CreateShowcase("A柜", group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sensor, err := svc.CreateSensor(showcase.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := svc.CreateReadingWindow(showcase.ID, sensor.ID)
+	if err != nil {
+		t.Fatalf("重复发布失败后仍应能创建窗口，实际 err=%v", err)
+	}
+	if window.ThresholdSchemeID != revised.ID {
+		t.Fatalf("新窗口应绑定当前修订方案 %s，实际 %s", revised.ID, window.ThresholdSchemeID)
+	}
+	if window.Threshold != revised.Values {
+		t.Fatalf("新窗口阈值快照应取自修订方案，实际 %+v", window.Threshold)
+	}
+}
