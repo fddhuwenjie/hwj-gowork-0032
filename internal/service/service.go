@@ -266,7 +266,7 @@ type riskDetection struct {
 func (s *Service) attachRisk(tx store.Transaction, rw *domain.ReadingWindow, risk riskDetection, now time.Time) error {
 	var active []domain.DisposalRecord
 	for _, record := range tx.ListDisposalRecords() {
-		if record.ShowcaseID == rw.ShowcaseID && record.Status != domain.DisposalClosed {
+		if record.Status != domain.DisposalClosed && (record.ShowcaseID == rw.ShowcaseID || record.Status == domain.DisposalInProgress) {
 			active = append(active, record)
 		}
 	}
