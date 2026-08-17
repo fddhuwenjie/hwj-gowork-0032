@@ -236,13 +236,8 @@ func (s *Service) AppendReading(windowID string, readingTime time.Time, temperat
 			return ErrSensorDisabled
 		}
 		rw.Readings = append(rw.Readings, domain.Reading{Time: readingTime, Temperature: temperature, Humidity: humidity})
-		latest, err := latestPublishedScheme(tx.ListThresholdSchemes())
-		if err != nil {
-			return err
-		}
-		detectionWindow := rw
-		detectionWindow.Threshold = latest.Values
-		risk, err := detectRisk(tx, detectionWindow)
+		// 既有窗口始终按创建时绑定的阈值快照判断，不得改用后续发布的最新方案，避免新旧方案窗口串用。
+		risk, err := detectRisk(tx, rw)
 		if err != nil {
 			return err
 		}

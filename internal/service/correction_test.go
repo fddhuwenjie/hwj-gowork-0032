@@ -201,3 +201,91 @@ func TestEmptyRiskQueryReturnsNonNilSlice(t *testing.T) {
 		t.Fatalf("空风险查询应返回空切片，实际 %#v", result)
 	}
 }
+
+// 旧窗口必须始终按创建时绑定的阈值快照判断，后续发布的更严格方案不得串用到既有窗口。
+func TestOldWindowKeepsCreationThresholdAfterStricterPublish(t *testing.T) {
+	svc, clk := newTestService()
+	_, sc, sensor, scheme := setupBasicEntities(t, svc)
+	// 常规方案：温度上限 30、连续超限 3
+
+	// 旧窗口在常规方案下创建，绑定其阈值快照。
+	oldWindow, err := svc.CreateReadingWindow(sc.ID, sensor.ID)
+	if err != nil {
+		t.Fatalf("创建旧窗口失败: %v", err)
+	}
+	if oldWindow.ThresholdSchemeID != scheme.ID {
+		t.Fatalf("旧窗口应绑定常规方案 %s，实际 %s", scheme.ID, oldWindow.ThresholdSchemeID)
+	}
+
+	// 随后发布更严格的新方案：阈值更低且连续超限次数更少。
+	stricter, err := svc.CreateThresholdScheme("更严格方案", domain.ThresholdValues{
+		TempMin: 16, TempMax: 28, HumidityMin: 35, HumidityMax: 65, ConsecutiveExceedCount: 2,
+	})
+	if err != nil {
+		t.Fatalf("创建更严格方案失败: %v", err)
+	}
+	if _, err := svc.PublishThresholdScheme(stricter.ID); err != nil {
+		t.Fatalf("发布更严格方案失败: %v", err)
+	}
+
+	// 追加两条“仍符合原方案”的读数：29°C 落在常规方案 30°C 上限之内，不算超限；
+	// 但若误用新方案阈值，29°C 超过 28°C 且连续两次即可触发关闭。
+	for i := 0; i < 2; i++ {
+		clk.t = clk.t.Add(time.Minute)
+		oldWindow, err = svc.AppendReading(oldWindow.ID, clk.t, 29, 50)
+		if err != nil {
+			t.Fatalf("追加符合原方案的读数失败: %v", err)
+		}
+	}
+
+	// 旧窗口应保持打开：按创建时绑定的常规方案阈值判断，未被提前关闭。
+	if oldWindow.Status != domain.WindowOpen {
+		t.Fatalf("旧窗口应保持打开，却被提前关闭，状态 %s", oldWindow.Status)
+	}
+	stored, err := svc.store.GetReadingWindow(oldWindow.ID)
+	if err != nil {
+		t.Fatalf("读取旧窗口失败: %v", err)
+	}
+	if stored.Status != domain.WindowOpen {
+		t.Fatalf("旧窗口持久状态应为 open，实际 %s", stored.Status)
+	}
+	if stored.Threshold.TempMax != 30 || stored.Threshold.ConsecutiveExceedCount != 3 {
+		t.Fatalf("旧窗口阈值快照被篡改: %+v", stored.Threshold)
+	}
+
+	// 旧窗口不应进入当前风险列表。
+	risk, err := svc.GetRiskShowcases()
+	if err != nil {
+		t.Fatalf("查询风险失败: %v", err)
+	}
+	if len(risk) != 0 {
+		t.Fatalf("旧窗口不应出现在风险列表中，实际 %+v", risk)
+	}
+
+	// 新窗口绑定更严格方案：同样的两条读数应触发关闭，确认新方案窗口按新阈值判断，
+	// 且与旧窗口互不串用——风险列表只含新窗口，旧窗口不被卷入。
+	newWindow, err := svc.CreateReadingWindow(sc.ID, sensor.ID)
+	if err != nil {
+		t.Fatalf("创建新窗口失败: %v", err)
+	}
+	if newWindow.ThresholdSchemeID != stricter.ID {
+		t.Fatalf("新窗口应绑定更严格方案 %s，实际 %s", stricter.ID, newWindow.ThresholdSchemeID)
+	}
+	for i := 0; i < 2; i++ {
+		clk.t = clk.t.Add(time.Minute)
+		newWindow, err = svc.AppendReading(newWindow.ID, clk.t, 29, 50)
+		if err != nil {
+			t.Fatalf("追加新窗口读数失败: %v", err)
+		}
+	}
+	if newWindow.Status != domain.WindowClosed {
+		t.Fatalf("新窗口应按更严格方案关闭，状态 %s", newWindow.Status)
+	}
+	risk, err = svc.GetRiskShowcases()
+	if err != nil {
+		t.Fatalf("再次查询风险失败: %v", err)
+	}
+	if len(risk) != 1 || len(risk[0].WindowIDs) != 1 || risk[0].WindowIDs[0] != newWindow.ID {
+		t.Fatalf("风险列表应只含新窗口 %s，实际 %+v", newWindow.ID, risk)
+	}
+}
