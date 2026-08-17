@@ -118,9 +118,22 @@ func (s *Service) CreateThresholdScheme(name string, values domain.ThresholdValu
 }
 
 func (s *Service) PublishThresholdScheme(id string) (domain.ThresholdScheme, error) {
+	schemes, err := s.store.ListThresholdSchemes()
+	if err != nil {
+		return domain.ThresholdScheme{}, err
+	}
+	for _, scheme := range schemes {
+		if scheme.Status != domain.SchemePublished {
+			continue
+		}
+		scheme.Status = domain.SchemeDeprecated
+		if err := s.store.UpdateThresholdScheme(scheme); err != nil {
+			return domain.ThresholdScheme{}, err
+		}
+	}
 	var published domain.ThresholdScheme
 	now := s.clock.Now()
-	err := s.store.RunTransaction(func(tx store.Transaction) error {
+	err = s.store.RunTransaction(func(tx store.Transaction) error {
 		ts, err := tx.GetThresholdScheme(strings.TrimSpace(id))
 		if err != nil {
 			return err
