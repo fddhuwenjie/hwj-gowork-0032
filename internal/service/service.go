@@ -371,7 +371,7 @@ func (s *Service) GetRiskShowcases() ([]RiskShowcaseInfo, error) {
 	}
 	byShowcase := make(map[string]*RiskShowcaseInfo)
 	for _, record := range snapshot.DisposalRecords {
-		if record.Status != domain.DisposalPending {
+		if record.Status == domain.DisposalClosed {
 			continue
 		}
 		showcase, ok := showcases[record.ShowcaseID]
